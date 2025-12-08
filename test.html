@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Schrödinger 1D – Split-Step Fourier</title>
+<style>
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, sans-serif; margin: 16px; color: #222; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .panel { border: 1px solid #ddd; border-radius: 8px; padding: 12px; }
+  label { display: block; margin: 6px 0 2px; font-weight: 600; }
+  input, select, button, textarea { font-size: 14px; padding: 6px; }
+  canvas { background: #fff; border: 1px solid #ccc; border-radius: 8px; }
+  .small { font-size: 12px; color: #555; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(220px, 1fr)); gap: 12px; }
+  .wide { width: 100%; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+</style>
+</head>
+<body>
+  <h1>Simulación 1D de Schrödinger con potencial arbitrario (split-step Fourier)</h1>
+  <div class="row">
+    <div class="panel" style="flex:1; min-width: 320px;">
+      <div class="grid">
+        <div>
+          <label for="npts">Puntos (N, potencia de 2)</label>
+          <input id="npts" type="number" min="128" max="4096" step="128" value="1024">
+        </div>
+        <div>
+          <label for="length">Longitud L</label>
+          <input id="length" type="number" min="1" step="0.5" value="100">
+        </div>
+        <div>
+          <label for="dt">Paso temporal dt</label>
+          <input id="dt" type="number" min="0.0001" step="0.0001" value="0.001">
+        </div>
+        <div>
+          <label for="scale">Escala vertical</label>
+          <input id="scale" type="number" min="0.1" step="0.1" value="1.5">
+        </div>
+        <div>
+          <label for="potential">Potencial</label>
+          <select id="potential">
+            <option value="none">Nulo V(x)=0</option>
+            <option value="harmonic">Armónico ½ k x²</option>
+            <option value="barrier">Barrera rectangular</option>
+            <option value="well">Pozo gaussiano</option>
+            <option value="custom">Personalizado (JS)</option>
+          </select>
+        </div>
+        <div>
+          <label for="normToggle">Normalizar |ψ|²</label>
+          <select id="normToggle">
+            <option value="on">Sí (cada paso)</option>
+            <option value="off">No</option>
+          </select>
+        </div>
+      </div>
+
+      <details style="margin-top:10px;">
+        <summary><strong>Parámetros del potencial</strong></summary>
+        <div class="grid" style="margin-top:8px;">
+          <div>
+            <label for="kH">k (armónico)</label>
+            <input id="kH" type="number" step="0.1" value="0.02">
+          </div>
+          <div>
+            <label for="barrierHeight">Altura barrera</label>
+            <input id="barrierHeight" type="number" step="0.1" value="2">
+          </div>
+          <div>
+            <label for="barrierWidth">Ancho barrera</label>
+            <input id="barrierWidth" type="number" step="0.1" value="8">
+          </div>
+          <div>
+            <label for="barrierCenter">Centro barrera</label>
+            <input id="barrierCenter" type="number" step="0.1" value="20">
+          </div>
+          <div>
+            <label for="wellDepth">Profundidad pozo</label>
+            <input id="wellDepth" type="number" step="0.1" value="-3">
+          </div>
+          <div>
+            <label for="wellSigma">Sigma pozo</label>
+            <input id="wellSigma" type="number" step="0.1" value="5">
+          </div>
+        </div>
+        <label for="customV">Potencial personalizado V(x) en JS</label>
+        <textarea id="customV" class="mono wide" rows="4">return 0; // ejemplo: return x*x*0.02;  // V=0.5*k*x^2 con k=0.04</textarea>
+        <div class="small">Define una función V(x) en JavaScript. Se evalúa punto a punto sobre la malla.</div>
+      </details>
+
+      <details style="margin-top:10px;">
+        <summary><strong>Paquete gaussiano inicial</strong></summary>
+        <div class="grid" style="margin-top:8px;">
+          <div>
+            <label for="x0">Centro x₀</label>
+            <input id="x0" type="number" step="0.1" value="-20">
+          </div>
+          <div>
+            <label for="sigma">Sigma</label>
+            <input id="sigma" type="number" step="0.1" value="3">
+          </div>
+          <div>
+            <label for="k0">Impulso k₀</label>
+            <input id="k0" type="number" step="0.1" value="1.5">
+          </div>
+          <div>
+            <label for="phase0">Fase inicial</label>
+            <input id="phase0" type="number" step="0.1" value="0">
+          </div>
+        </div>
+      </details>
+
+      <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+        <button id="initBtn">Inicializar</button>
+        <button id="playBtn">▶️ Reproducir</button>
+        <button id="pauseBtn">⏸️ Pausar</button>
+        <button id="stepBtn">Paso</button>
+        <button id="resetBtn">Reset</button>
+      </div>
+
+      <div class="small" style="margin-top:8px;">
+        Método: split-step Fourier. Evolución: ψ(x,t+dt) ≈ e^{-i V(x) dt} F^{-1}[ e^{-i k² dt / 2} F[ψ(x,t)] ].
+        Condiciones periódicas en [-L/2, L/2]. Unidades naturales: ℏ=1, m=1.
+      </div>
+    </div>
+
+    <div class="panel" style="flex:1; min-width: 320px;">
+      <canvas id="canvas" width="900" height="380"></canvas>
+      <div class="small">Gráfico: |ψ(x)|² (azul) y V(x) reescalado (rojo). Eje horizontal: x. Se conservan la norma y energía (aprox.).</div>
+    </div>
+  </div>
+
+<script>
+// =========================
+// Utilidades numéricas
+// =========================
+
+// Complejo como par [re, im]
+function cadd(a,b){ return [a[0]+b[0], a[1]+b[1]]; }
+function csub(a,b){ return [a[0]-b[0], a[1]-b[1]]; }
+function cmul(a,b){ return [a[0]*b[0]-a[1]*b[1], a[0]*b[1]+a[1]*b[0]]; }
+function cexp(theta){ return [Math.cos(theta), Math.sin(theta)]; } // e^{i theta}
+function cscale(a,s){ return [a[0]*s, a[1]*s]; }
+function cabs2(a){ return a[0]*a[0] + a[1]*a[1]; }
+
+// Radix-2 FFT (in-place) para arreglos complejos [re, im]
+// Entrada: arrays re[], im[] de longitud N (potencia de 2)
+function fft(re, im){
+  const N = re.length;
+  // bit reversal
+  let j = 0;
+  for (let i=0; i<N; i++){
+    if (i<j){
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+    let m = N >> 1;
+    while (m && j >= m){ j -= m; m >>= 1; }
+    j += m;
+  }
+  // Cooley–Tukey
+  for (let len=2; len<=N; len<<=1){
+    const ang = -2*Math.PI/len;
+    const wlenRe = Math.cos(ang), wlenIm = Math.sin(ang);
+    for (let i=0; i<N; i+=len){
+      let wRe=1, wIm=0;
+      for (let k=0; k<(len>>1); k++){
+        const uRe = re[i+k], uIm = im[i+k];
+        const vRe = re[i+k+(len>>1)], vIm = im[i+k+(len>>1)];
+        // t = w * v
+        const tRe = wRe*vRe - wIm*vIm;
+        const tIm = wRe*vIm + wIm*vRe;
+        // butterfly
+        re[i+k] = uRe + tRe;
+        im[i+k] = uIm + tIm;
+        re[i+k+(len>>1)] = uRe - tRe;
+        im[i+k+(len>>1)] = uIm - tIm;
+        // w *= wlen
+        const nwRe = wRe*wlenRe - wIm*wlenIm;
+        const nwIm = wRe*wlenIm + wIm*wlenRe;
+        wRe = nwRe; wIm = nwIm;
+      }
+    }
+  }
+}
+
+function ifft(re, im){
+  // conj
+  for (let i=0;i<re.length;i++) im[i] = -im[i];
+  fft(re, im);
+  // conj y escala 1/N
+  const N = re.length, invN = 1/N;
+  for (let i=0;i<N;i++){ re[i] = re[i]*invN; im[i] = -im[i]*invN; }
+}
+
+// =========================
+// Estado y parámetros
+// =========================
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let N = 1024;
+let L = 100;
+let dx, x, k, psiRe, psiIm, V, phaseKRe, phaseKIm, phaseVRe, phaseVIm;
+let dt = 0.001;
+let playing = false;
+let normalizeEachStep = true;
+
+function initGrid(){
+  dx = L / N;
+  x = new Array(N);
+  for (let i=0;i<N;i++){
+    const xi = (i - N/2)*dx;
+    x[i] = xi;
+  }
+  // frecuencias discretas (orden físico centrado)
+  k = new Array(N);
+  const dk = 2*Math.PI / L;
+  for (let i=0;i<N;i++){
+    let ki = (i < N/2) ? i*dk : (i-N)*dk;
+    k[i] = ki;
+  }
+}
+
+// Potenciales predefinidos o personalizados
+function buildPotential(){
+  const pot = document.getElementById('potential').value;
+  const kH = parseFloat(document.getElementById('kH').value);
+  const bh = parseFloat(document.getElementById('barrierHeight').value);
+  const bw = parseFloat(document.getElementById('barrierWidth').value);
+  const bc = parseFloat(document.getElementById('barrierCenter').value);
+  const wd = parseFloat(document.getElementById('wellDepth').value);
+  const ws = parseFloat(document.getElementById('wellSigma').value);
+  const customSrc = document.getElementById('customV').value;
+
+  V = new Array(N);
+  if (pot === 'none'){
+    for (let i=0;i<N;i++) V[i] = 0;
+  } else if (pot === 'harmonic'){
+    for (let i=0;i<N;i++){ V[i] = 0.5*kH*x[i]*x[i]; }
+  } else if (pot === 'barrier'){
+    for (let i=0;i<N;i++){
+      const xx = x[i];
+      V[i] = (Math.abs(xx - bc) <= bw/2) ? bh : 0;
+    }
+  } else if (pot === 'well'){
+    for (let i=0;i<N;i++){
+      const xx = x[i];
+      V[i] = wd * Math.exp(-(xx*xx)/(2*ws*ws));
+    }
+  } else if (pot === 'custom'){
+    let f;
+    try {
+      f = new Function('x', customSrc);
+    } catch (e){
+      alert('Error en función personalizada V(x): ' + e.message);
+      f = (x)=>0;
+    }
+    for (let i=0;i<N;i++){
+      try { V[i] = f(x[i]); }
+      catch(e){ V[i] = 0; }
+    }
+  }
+}
+
+// Fase en espacio de k y x: e^{-i k^2 dt/2} y e^{-i V dt}
+function buildPhases(){
+  phaseKRe = new Array(N); phaseKIm = new Array(N);
+  phaseVRe = new Array(N); phaseVIm = new Array(N);
+  for (let i=0;i<N;i++){
+    const thK = -0.5 * k[i]*k[i] * dt;
+    phaseKRe[i] = Math.cos(thK); phaseKIm[i] = Math.sin(thK);
+    const thV = - V[i] * dt;
+    phaseVRe[i] = Math.cos(thV); phaseVIm[i] = Math.sin(thV);
+  }
+}
+
+function initPsi(){
+  const x0 = parseFloat(document.getElementById('x0').value);
+  const sigma = parseFloat(document.getElementById('sigma').value);
+  const k0 = parseFloat(document.getElementById('k0').value);
+  const ph0 = parseFloat(document.getElementById('phase0').value);
+
+  psiRe = new Array(N); psiIm = new Array(N);
+  const normFactor = 1/Math.sqrt(Math.sqrt(Math.PI)*sigma); // para gaussiana en 1D
+  for (let i=0;i<N;i++){
+    const xi = x[i];
+    const gauss = Math.exp(- (xi - x0)*(xi - x0) / (2*sigma*sigma));
+    const phase = (k0*xi + ph0);
+    psiRe[i] = normFactor * gauss * Math.cos(phase);
+    psiIm[i] = normFactor * gauss * Math.sin(phase);
+  }
+  if (normalizeEachStep) normalizePsi();
+}
+
+// Normalización L2
+function normalizePsi(){
+  let sum = 0;
+  for (let i=0;i<N;i++) sum += cabs2([psiRe[i], psiIm[i]]);
+  const norm = Math.sqrt(sum * dx);
+  const inv = 1/norm;
+  for (let i=0;i<N;i++){ psiRe[i]*=inv; psiIm[i]*=inv; }
+}
+
+// Un paso temporal split-step: x -> k -> x
+function step(){
+  // multiplicar por e^{-i V dt} en x
+  for (let i=0;i<N;i++){
+    const re = psiRe[i], im = psiIm[i];
+    const aRe = phaseVRe[i], aIm = phaseVIm[i];
+    psiRe[i] = re*aRe - im*aIm;
+    psiIm[i] = re*aIm + im*aRe;
+  }
+  // FFT a k
+  fft(psiRe, psiIm);
+  // multiplicar por e^{-i k^2 dt/2} en k
+  for (let i=0;i<N;i++){
+    const re = psiRe[i], im = psiIm[i];
+    const aRe = phaseKRe[i], aIm = phaseKIm[i];
+    psiRe[i] = re*aRe - im*aIm;
+    psiIm[i] = re*aIm + im*aRe;
+  }
+  // iFFT de vuelta a x
+  ifft(psiRe, psiIm);
+  // normalizar opcional
+  if (normalizeEachStep) normalizePsi();
+}
+
+// Dibujo
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const w = canvas.width, h = canvas.height;
+
+  // ejes simples
+  ctx.strokeStyle = '#aaa'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(40, h-30); ctx.lineTo(w-10, h-30); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(40, 20); ctx.lineTo(40, h-30); ctx.stroke();
+
+  // mapear x -> pixeles
+  const xmin = -L/2, xmax = L/2;
+  const xToPx = (xx)=> 40 + (xx - xmin)*(w-60)/(xmax - xmin);
+
+  // calcular escala vertical
+  const scale = parseFloat(document.getElementById('scale').value);
+  const yBase = h/2; // línea media
+  const yToPx = (val)=> yBase - val * (h/2 - 40) / scale;
+
+  // |psi|^2
+  ctx.strokeStyle = '#1870ff'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i=0;i<N;i++){
+    const prob = cabs2([psiRe[i], psiIm[i]]);
+    const xp = xToPx(x[i]);
+    const yp = yToPx(prob);
+    if (i===0) ctx.moveTo(xp, yp); else ctx.lineTo(xp, yp);
+  }
+  ctx.stroke();
+
+  // V(x) reescalado a visualizar junto a |psi|^2
+  // Ajuste: Vscaled = (V - Vmin)/(Vmax - Vmin) * scale
+  let Vmin=Infinity, Vmax=-Infinity;
+  for (let i=0;i<N;i++){ if (V[i]<Vmin) Vmin=V[i]; if (V[i]>Vmax) Vmax=V[i]; }
+  const span = (Vmax>Vmin)?(Vmax - Vmin):1;
+  ctx.strokeStyle = '#d13b3b'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i=0;i<N;i++){
+    const vscaled = ((V[i]-Vmin)/span) * scale;
+    const xp = xToPx(x[i]);
+    const yp = yToPx(vscaled);
+    if (i===0) ctx.moveTo(xp, yp); else ctx.lineTo(xp, yp);
+  }
+  ctx.stroke();
+
+  // leyenda
+  ctx.fillStyle = '#222';
+  ctx.fillText('|ψ(x)|²', 50, 24);
+  ctx.fillStyle = '#d13b3b';
+  ctx.fillText('V(x) (reescalado)', 110, 24);
+}
+
+// Control de animación
+let rafId = null;
+function loop(){
+  if (!playing) return;
+  for (let i=0;i<4;i++) step(); // substeps para suavidad
+  draw();
+  rafId = requestAnimationFrame(loop);
+}
+
+// Interacciones UI
+document.getElementById('initBtn').addEventListener('click', ()=>{
+  N = parseInt(document.getElementById('npts').value, 10);
+  L = parseFloat(document.getElementById('length').value);
+  dt = parseFloat(document.getElementById('dt').value);
+  normalizeEachStep = (document.getElementById('normToggle').value === 'on');
+  initGrid();
+  buildPotential();
+  buildPhases();
+  initPsi();
+  draw();
+});
+
+document.getElementById('playBtn').addEventListener('click', ()=>{
+  if (!playing){
+    playing = true;
+    cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(loop);
+  }
+});
+document.getElementById('pauseBtn').addEventListener('click', ()=>{
+  playing = false;
+});
+document.getElementById('stepBtn').addEventListener('click', ()=>{
+  step(); draw();
+});
+document.getElementById('resetBtn').addEventListener('click', ()=>{
+  playing = false;
+  initPsi(); draw();
+});
+
+// Inicialización por defecto
+(function(){
+  initGrid();
+  buildPotential();
+  buildPhases();
+  initPsi();
+  draw();
+})();
+</script>
+</body>
+</html>
